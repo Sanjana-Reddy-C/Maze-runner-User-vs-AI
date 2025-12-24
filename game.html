@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Maze Runner: User vs AI</title>
+
+<style>
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: #6b7fa1;
+  font-family: Arial, sans-serif;
+}
+
+.container {
+  width: 540px;
+  background: #7286a8;
+  padding: 25px;
+  border-radius: 20px;
+  text-align: center;
+  color: white;
+  z-index: 2;
+}
+
+.canvas-wrapper {
+  display: flex;
+  justify-content: center;
+  margin: 20px 0;
+}
+
+#mazeCanvas {
+  background: #e5e7eb;
+  border-radius: 12px;
+}
+
+#confettiCanvas {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+button {
+  padding: 12px 28px;
+  border-radius: 25px;
+  border: none;
+  background: #2dd4bf;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.stats {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 10px;
+  font-size: 14px;
+}
+
+.winner {
+  margin-top: 10px;
+  font-size: 18px;
+  font-weight: bold;
+  color: #ffd166;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+  <h1>Maze Runner: User vs AI</h1>
+
+  <div class="canvas-wrapper">
+    <canvas id="mazeCanvas"></canvas>
+  </div>
+
+  <button onclick="startGame()">Start New Game</button>
+
+  <div class="stats">
+    <div>User: <span id="userText">0,0</span></div>
+    <div>AI: <span id="aiText">0,0</span></div>
+    <div>Level: <span id="levelText">1</span></div>
+  </div>
+
+  <div class="winner">Winner: <span id="winnerText">None</span></div>
+</div>
+
+<canvas id="confettiCanvas"></canvas>
+
+<!-- 🔊 AUDIO -->
+<audio id="stepSound" src="Step_sound.mp3" preload="auto"></audio>
+<audio id="victorySound" src="Victory_audio.mp3" preload="auto"></audio>
+
+<script>
+/* ================= CANVAS ================= */
+const mazeCanvas = document.getElementById("mazeCanvas");
+const mazeCtx = mazeCanvas.getContext("2d");
+const confettiCanvas = document.getElementById("confettiCanvas");
+const confettiCtx = confettiCanvas.getContext("2d");
+
+/* ================= UI ================= */
+const userText = document.getElementById("userText");
+const aiText = document.getElementById("aiText");
+const levelText = document.getElementById("levelText");
+const winnerText = document.getElementById("winnerText");
+
+/* ================= AUDIO ================= */
+const stepSound = document.getElementById("stepSound");
+const victorySound = document.getElementById("victorySound");
+
+function playStepSound() {
+  stepSound.currentTime = 0;
+  stepSound.play();
+}
+
+function playVictorySound() {
+  victorySound.currentTime = 0;
+  victorySound.play();
+}
+
+/* ================= GAME VARS ================= */
+const cellSize = 30;
+let baseMazeSize = 11;
+let mazeSize = 11;
+let level = 1;
+
+let maze = [];
+let user = { x: 0, y: 0 };
+let ai = { x: 0, y: 0 };
+let gameRunning = false;
+
+/* ================= MAZE (DFS) ================= */
+function generateMaze() {
+  maze = Array.from({ length: mazeSize }, () => Array(mazeSize).fill(1));
+  const stack = [{ x: 0, y: 0 }];
+  maze[0][0] = 0;
+
+  while (stack.length) {
+    const c = stack[stack.length - 1];
+    const dirs = [
+      { x: 0, y: -2 }, { x: 2, y: 0 },
+      { x: 0, y: 2 }, { x: -2, y: 0 }
+    ];
+
+    const neighbors = dirs
+      .map(d => ({ x: c.x + d.x, y: c.y + d.y }))
+      .filter(p =>
+        p.x >= 0 && p.y >= 0 &&
+        p.x < mazeSize && p.y < mazeSize &&
+        maze[p.y][p.x] === 1
+      );
+
+    if (neighbors.length) {
+      const n = neighbors[Math.floor(Math.random() * neighbors.length)];
+      maze[(c.y + n.y) / 2][(c.x + n.x) / 2] = 0;
+      maze[n.y][n.x] = 0;
+      stack.push(n);
+    } else stack.pop();
+  }
+
+  maze[mazeSize - 1][mazeSize - 1] = 0;
+}
+
+/* ================= DRAW ================= */
+function drawMaze() {
+  mazeCtx.clearRect(0, 0, mazeCanvas.width, mazeCanvas.height);
+
+  for (let y = 0; y < mazeSize; y++) {
+    for (let x = 0; x < mazeSize; x++) {
+      mazeCtx.fillStyle =
+        (x === mazeSize - 1 && y === mazeSize - 1)
+          ? "#4ade80"
+          : maze[y][x] ? "#020617" : "#e5e7eb";
+      mazeCtx.fillRect(x * cellSize, y * cellSize, cellSize - 1, cellSize - 1);
+    }
+  }
+
+  mazeCtx.fillStyle = "#ef4444";
+  mazeCtx.fillRect(user.x * cellSize + 6, user.y * cellSize + 6, 18, 18);
+
+  mazeCtx.fillStyle = "#3b82f6";
+  mazeCtx.fillRect(ai.x * cellSize + 6, ai.y * cellSize + 6, 18, 18);
+}
+
+/* ================= BFS ================= */
+function findPath(start, end) {
+  const q = [start];
+  const visited = new Set([`${start.x},${start.y}`]);
+  const parent = new Map();
+
+  while (q.length) {
+    const c = q.shift();
+    if (c.x === end.x && c.y === end.y) {
+      const path = [];
+      let n = c;
+      while (n) {
+        path.unshift(n);
+        n = parent.get(`${n.x},${n.y}`);
+      }
+      return path;
+    }
+
+    [
+      { x: 1, y: 0 }, { x: -1, y: 0 },
+      { x: 0, y: 1 }, { x: 0, y: -1 }
+    ].forEach(d => {
+      const nx = c.x + d.x;
+      const ny = c.y + d.y;
+      const key = `${nx},${ny}`;
+      if (
+        nx >= 0 && ny >= 0 &&
+        nx < mazeSize && ny < mazeSize &&
+        maze[ny][nx] === 0 &&
+        !visited.has(key)
+      ) {
+        visited.add(key);
+        parent.set(key, c);
+        q.push({ x: nx, y: ny });
+      }
+    });
+  }
+  return [];
+}
+
+/* ================= CONFETTI ================= */
+let confetti = [];
+let confettiActive = false;
+
+function startConfetti() {
+  confettiCanvas.width = window.innerWidth;
+  confettiCanvas.height = window.innerHeight;
+  confetti = [];
+
+  for (let i = 0; i < 200; i++) {
+    confetti.push({
+      x: Math.random() * confettiCanvas.width,
+      y: Math.random() * confettiCanvas.height - confettiCanvas.height,
+      r: Math.random() * 6 + 4,
+      d: Math.random() * 3 + 2,
+      color: `hsl(${Math.random() * 360},100%,60%)`,
+      tilt: Math.random() * 10
+    });
+  }
+
+  confettiActive = true;
+  animateConfetti();
+  setTimeout(stopConfetti, 3500);
+}
+
+function animateConfetti() {
+  if (!confettiActive) return;
+  confettiCtx.clearRect(0, 0, confettiCanvas.width, confettiCanvas.height);
+
+  confetti.forEach(p => {
+    confettiCtx.fillStyle = p.color;
+    confettiCtx.beginPath();
+    confettiCtx.ellipse(p.x, p.y, p.r, p.r / 2, p.tilt, 0, Math.PI * 2);
+    confettiCtx.fill();
+
+    p.y += p.d;
+    p.x += Math.sin(p.tilt);
+    p.tilt += 0.1;
+
+    if (p.y > confettiCanvas.height) p.y = -10;
+  });
+
+  requestAnimationFrame(animateConfetti);
+}
+
+function stopConfetti() {
+  confettiActive = false;
+  confettiCtx.clearRect(0, 0, confettiCanvas.width, confettiCanvas.height);
+}
+
+/* ================= GAME LOOP ================= */
+function gameLoop() {
+  if (!gameRunning) return;
+
+  const path = findPath(ai, { x: mazeSize - 1, y: mazeSize - 1 });
+  if (path.length > 1) {
+    const next = path[1];
+    if (next.x !== ai.x || next.y !== ai.y) {
+      ai = next;
+      playStepSound();
+    }
+  }
+
+  if (user.x === mazeSize - 1 && user.y === mazeSize - 1) {
+    winnerText.textContent = "🎉 User Wins!";
+    playVictorySound();
+    startConfetti();
+    level++;
+    gameRunning = false;
+  }
+
+  if (ai.x === mazeSize - 1 && ai.y === mazeSize - 1) {
+    winnerText.textContent = "🤖 AI Wins!";
+    playVictorySound();
+    startConfetti();
+    gameRunning = false;
+  }
+
+  drawMaze();
+  updateUI();
+  setTimeout(gameLoop, 350);
+}
+
+/* ================= CONTROLS ================= */
+document.addEventListener("keydown", e => {
+  if (!gameRunning) return;
+  let { x, y } = user;
+
+  if (e.key === "ArrowUp" && maze[y - 1]?.[x] === 0) y--;
+  if (e.key === "ArrowDown" && maze[y + 1]?.[x] === 0) y++;
+  if (e.key === "ArrowLeft" && maze[y]?.[x - 1] === 0) x--;
+  if (e.key === "ArrowRight" && maze[y]?.[x + 1] === 0) x++;
+
+  if (x !== user.x || y !== user.y) {
+    user = { x, y };
+    playStepSound();
+  }
+});
+
+/* ================= UI ================= */
+function updateUI() {
+  userText.textContent = `${user.x},${user.y}`;
+  aiText.textContent = `${ai.x},${ai.y}`;
+  levelText.textContent = level;
+}
+
+/* ================= START ================= */
+function startGame() {
+  mazeSize = baseMazeSize + (level - 1) * 2;
+  mazeCanvas.width = mazeSize * cellSize;
+  mazeCanvas.height = mazeSize * cellSize;
+
+  generateMaze();
+  user = { x: 0, y: 0 };
+  ai = { x: 0, y: 0 };
+
+  winnerText.textContent = "None";
+  gameRunning = true;
+  drawMaze();
+  updateUI();
+  gameLoop();
+}
+
+window.addEventListener("resize", () => {
+  confettiCanvas.width = window.innerWidth;
+  confettiCanvas.height = window.innerHeight;
+});
+
+startGame();
+</script>
+
+</body>
+</html>
